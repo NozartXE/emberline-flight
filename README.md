@@ -7,7 +7,11 @@
 EMBERLINE is a seaplane firefighting flight game: scoop water from the bay
 (the tank makes you heavy and slow), drop retardant on the orange ring at the
 fire line while the wind pushes the fall toward the village, and hold the line
-before the fire takes the houses. Three sorties, fuel and hull to manage, a
+before the fire takes the houses. Three sorties — Village Shield and River
+Line defend the houses, Runway Watch defends the dirt strip itself (lose the
+strip and the sortie is lost, village or no village) — fuel and hull to
+manage, slope-shaded procedural terrain with a real aircraft shadow, a
+grain-by-grain retardant fall, a
 lit instrument strip with tank/fuel/hull gauges, altimeter, airspeed,
 compass tape and minimap, and a HUD with altitude, speed, heading and wind.
 

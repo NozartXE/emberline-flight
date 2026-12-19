@@ -1,6 +1,7 @@
 // Fire as a forest grid: green -> burning -> burnt, wet cells resist spread.
-// The drop ring always sits on the burning cell nearest the village.
-import { CELL, VILLAGE, WIND } from "./config.js";
+// The drop ring sits on the burning cell nearest this sortie's objective:
+// the village on sorties 1-2, the dirt strip on sortie 3 (RUNWAY WATCH).
+import { CELL, RUNWAY, VILLAGE, WIND, objectivePoint } from "./config.js";
 import { isForest, landHeight } from "./terrain.js";
 import { clamp } from "./random.js";
 
@@ -14,10 +15,15 @@ export function buildFireGrid(mission, rng) {
     cells.push({ gx, gz, x, z, y: landHeight(x, z), state: GREEN, heat: 0, wetFor: 0 });
   }
   const byKey = new Map(cells.map((c) => [c.gx + "," + c.gz, c]));
-  // Ignition: a diagonal line of fire upwind of the village.
+  // Ignition: village sorties get a diagonal line upwind of the houses;
+  // RUNWAY WATCH gets a broad front south of the strip, marching north
+  // on the wind straight at the threshold.
   for (const c of cells) {
-    const along = (c.z - mission.fireZ) - (c.x - mission.fireX) * 0.55;
-    if (Math.abs(along) < 62 && Math.abs(c.x - mission.fireX) < 120 && rng() > 0.22) {
+    const lit = mission.objective === "runway"
+      ? Math.abs(c.z - mission.fireZ) < 46 && Math.abs(c.x - mission.fireX) < 155
+      : Math.abs((c.z - mission.fireZ) - (c.x - mission.fireX) * 0.55) < 62 &&
+        Math.abs(c.x - mission.fireX) < 120;
+    if (lit && rng() > 0.22) {
       c.state = BURNING; c.heat = 0.4 + rng() * 0.6;
     }
   }
@@ -34,20 +40,22 @@ export function fireCounts(fire) {
   return { burning, burnt, saved, savedPct: Math.round((saved / fire.totalForest) * 100) };
 }
 
-export function ringTarget(fire) {
+export function ringTarget(fire, mission) {
+  const obj = objectivePoint(mission || { objective: "village" });
   let best = null, bestScore = Infinity;
   for (const c of fire.cells) if (c.state === BURNING) {
-    const d = Math.hypot(c.x - VILLAGE.x, c.z - VILLAGE.z);
+    const d = Math.hypot(c.x - obj.x, c.z - obj.z);
     if (d < bestScore) { bestScore = d; best = c; }
   }
   return best ? { x: best.x, z: best.z, y: best.y } : null;
 }
 
-export function villageThreatSeconds(fire) {
-  const ring = ringTarget(fire);
+export function threatSeconds(fire, mission) {
+  const obj = objectivePoint(mission || { objective: "village" });
+  const ring = ringTarget(fire, mission);
   if (!ring) return Infinity;
-  const d = Math.max(0, Math.hypot(ring.x - VILLAGE.x, ring.z - VILLAGE.z) - 105);
-  return Math.round(d / 0.9); // front advances ~0.9 m/s toward the houses
+  const d = Math.max(0, Math.hypot(ring.x - obj.x, ring.z - obj.z) - obj.buffer);
+  return Math.round(d / obj.rate);
 }
 
 export function spreadFire(fire, mission, rng, dt) {
@@ -76,6 +84,18 @@ export function villageBurning(fire) {
   for (const c of fire.cells)
     if (c.state === BURNING && Math.hypot(c.x - VILLAGE.x, c.z - VILLAGE.z) < 118) n++;
   return n;
+}
+
+// Sortie 3's loss condition: fire inside the strip's safety box. The box is
+// wider than the dirt itself — a burning treeline on the threshold closes it.
+export function runwayFire(fire) {
+  let burning = 0, burnt = 0;
+  for (const c of fire.cells) {
+    if (Math.abs(c.z - RUNWAY.z) >= 62 || Math.abs(c.x - RUNWAY.x) >= RUNWAY.len / 2 + 18) continue;
+    if (c.state === BURNING) burning++;
+    else if (c.state === BURNT) burnt++;
+  }
+  return { burning, burnt };
 }
 
 // A retardant drop: extinguish inside the splash, soak a wider ring wet.
