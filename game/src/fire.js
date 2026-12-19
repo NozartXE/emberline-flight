@@ -47,7 +47,7 @@ export function villageThreatSeconds(fire) {
   const ring = ringTarget(fire);
   if (!ring) return Infinity;
   const d = Math.max(0, Math.hypot(ring.x - VILLAGE.x, ring.z - VILLAGE.z) - 105);
-  return Math.round(d / 1.55); // front advances ~1.55 m/s toward the houses
+  return Math.round(d / 0.9); // front advances ~0.9 m/s toward the houses
 }
 
 export function spreadFire(fire, mission, rng, dt) {
