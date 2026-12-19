@@ -2,7 +2,7 @@
 import { KEYS_HELP, RUNWAY, VIEW_H, VIEW_W, VILLAGE, WIND, objectivePoint } from "./config.js";
 import { BURNING, BURNT, WET, cellAt, fireCounts, ringTarget } from "./fire.js";
 import { headingDeg, threatClock } from "./flight.js";
-import { HOUSES, PINES, groundTone, isWater, landHeight } from "./terrain.js";
+import { HOUSES, PINES, groundTone, isWater, landHeight, riverCenterX } from "./terrain.js";
 import { clamp, hash2 } from "./random.js";
 
 const FOCAL = 640, HORIZON = 158;
@@ -71,8 +71,13 @@ function terrainBase(s, x, z, h) {
                                      [64, 178, 178], wave * 0.22) };
   }
   const cell = cellAt(s.fire, x, z);
-  if (cell && cell.state === BURNING) return { kind: "burning", rgb: mix([128, 38, 16], [178, 62, 20], t) };
-  if (cell && cell.state === BURNT) return { kind: "burnt", rgb: mix([30, 22, 19], [52, 40, 34], t) };
+  // Scorched ground is patchy, not a slab: a coarse hash breaks burnt and
+  // burning quads into charcoal, umber and ash fields at two scales.
+  const patch = hash2(Math.round(x / 57), Math.round(z / 57));
+  if (cell && cell.state === BURNING)
+    return { kind: "burning", rgb: mix(mix([74, 26, 14], [140, 48, 16], patch), [178, 72, 22], t * 0.45) };
+  if (cell && cell.state === BURNT)
+    return { kind: "burnt", rgb: mix(mix([12, 9, 8], [44, 32, 22], patch), [72, 60, 48], t * t * 0.45) };
   if (cell && cell.state === WET) return { kind: "wet", rgb: mix([26, 74, 54], [38, 94, 64], t) };
   if (Math.hypot(x - VILLAGE.x, z - VILLAGE.z) < 118) {
     // Patchwork fields around the houses, one tone per field block.
@@ -82,9 +87,15 @@ function terrainBase(s, x, z, h) {
   }
   if (h < 3) return { kind: "sand", rgb: mix([201, 163, 95], [176, 138, 76], t) };
   if (h > 42) return { kind: "rock", rgb: mix([93, 74, 58], [118, 94, 70], t) };
+  // Green slopes get canopy patches (deep stand / sunlit crowns / dry
+  // grass clearings) plus faint contour shading, so a big hillside reads
+  // as textured ground instead of one flat green ramp.
+  const canopy = hash2(Math.round(x / 83), Math.round(z / 83));
   const band = clamp(h / 46, 0, 1);
-  return { kind: "forest", rgb: mix(mix([27, 68, 36], [40, 94, 47], t),
-                                     [56, 110, 56], band * 0.5) };
+  let rgb = mix(mix([23, 58, 31], [44, 102, 50], canopy), [58, 114, 58], band * 0.45);
+  if (canopy > 0.84) rgb = mix(rgb, [104, 120, 60], 0.55); // dry clearing
+  const contour = 0.965 + 0.05 * Math.sin(h * 0.85 + canopy * 4);
+  return { kind: "forest", rgb: rgb.map((v) => v * contour * (0.94 + t * 0.12)) };
 }
 
 function drawTerrain(ctx, s, project) {
@@ -145,26 +156,59 @@ function drawTerrain(ctx, s, project) {
       }
       continue;
     }
-    const flecks = q.kind === "water" ? 4 : q.depth < 430 ? 5 : 3;
+    const flecks = q.kind === "water" ? 4
+      : (q.kind === "burnt" || q.kind === "burning") ? (q.depth < 520 ? 10 : 5)
+      : q.depth < 430 ? 7 : 3;
     for (let k = 0; k < flecks; k++) {
       const p = at(hash2(q.i * 7 + k, q.j * 5), hash2(q.i * 3, q.j * 11 + k));
       const r = clamp(1.5 * scale, 0.7, 3.4);
+      const grain = hash2(q.i * 13 + k, q.j * 17);
       if (q.kind === "water") {
         const foam = q.h > -2.6;
         ctx.fillStyle = foam ? "rgba(240,252,248,0.6)" : "rgba(168,232,226,0.32)";
         ctx.fillRect(p.x - r * 2.2, p.y - r * 0.4, r * 4.4, Math.max(1, r * 0.8));
       } else if (q.kind === "burnt") {
-        ctx.fillStyle = k ? "rgba(140,128,118,0.5)" : "rgba(255,110,40,0.55)"; // ash + live embers
-        ctx.beginPath(); ctx.arc(p.x, p.y, r * 0.8, 0, Math.PI * 2); ctx.fill();
+        // Charcoal shards, ash drifts, scorched umber, rare live ember:
+        // foreground burnt ground with grain, never an orange slab.
+        if (grain < 0.42) {          // charcoal shard, angled
+          ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(grain * 6.3);
+          ctx.fillStyle = "rgba(8,6,5,0.8)";
+          ctx.fillRect(-r * 2.3, -r * 0.55, r * 4.6, r * 1.1); ctx.restore();
+        } else if (grain < 0.72) {   // ash drift
+          ctx.fillStyle = "rgba(156,144,132,0.48)";
+          ctx.beginPath(); ctx.ellipse(p.x, p.y, r * 2.8, r * 0.95, grain * 3, 0, Math.PI * 2); ctx.fill();
+        } else if (grain < 0.92) {   // scorched umber patch
+          ctx.fillStyle = "rgba(96,58,32,0.55)";
+          ctx.beginPath(); ctx.ellipse(p.x, p.y, r * 2.4, r * 1.15, 0, 0, Math.PI * 2); ctx.fill();
+        } else {                     // live ember
+          ctx.fillStyle = "rgba(255,110,40,0.8)";
+          ctx.beginPath(); ctx.arc(p.x, p.y, r * 0.55, 0, Math.PI * 2); ctx.fill();
+        }
       } else if (q.kind === "burning") {
-        ctx.fillStyle = k % 2 ? "rgba(40,20,14,0.6)" : "rgba(255,176,64,0.65)";
-        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        if (grain < 0.45) {          // charred ground between flames
+          ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(grain * 6.3);
+          ctx.fillStyle = "rgba(20,10,7,0.7)";
+          ctx.fillRect(-r * 1.6, -r * 0.4, r * 3.2, r * 0.8); ctx.restore();
+        } else if (grain < 0.8) {
+          ctx.fillStyle = "rgba(255,150,48,0.6)";
+          ctx.beginPath(); ctx.arc(p.x, p.y, r * 0.9, 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.fillStyle = "rgba(255,214,110,0.75)";
+          ctx.beginPath(); ctx.arc(p.x, p.y, r * 0.55, 0, Math.PI * 2); ctx.fill();
+        }
       } else if (q.kind === "sand" || q.kind === "rock") {
         ctx.fillStyle = "rgba(90,66,40,0.45)";
         ctx.beginPath(); ctx.arc(p.x, p.y, r * 0.8, 0, Math.PI * 2); ctx.fill();
       } else {
-        ctx.fillStyle = k ? "rgba(16,44,24,0.55)" : "rgba(112,168,92,0.5)";
-        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        // Canopy cluster: dark crown with a sunlit cap offset west.
+        // Size and alpha vary per grain and some flecks skip, so the
+        // slope reads as broken canopy, not polka-dot wallpaper.
+        if (grain < 0.22) continue;
+        const cr = r * (0.75 + grain * 1.25);
+        ctx.fillStyle = "rgba(14,40,22," + (0.34 + grain * 0.3) + ")";
+        ctx.beginPath(); ctx.arc(p.x, p.y, cr * 1.35, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = grain > 0.8 ? "rgba(150,170,90,0.5)" : "rgba(112,168,92,0.45)";
+        ctx.beginPath(); ctx.arc(p.x - cr * 0.55, p.y - cr * 0.4, cr * 0.8, 0, Math.PI * 2); ctx.fill();
       }
     }
   }
@@ -301,18 +345,28 @@ function drawForestAndFire(ctx, s, project) {
       }
     }
   }
-  // Smoke columns: layered pale sprites, readable against the dusk sky.
+  // Smoke columns: soft radial-gradient puffs, layered and leaning with
+  // the wind, alpha falling as they rise — a haze over the fire line,
+  // never a pale wall covering the middle of the sky.
   const burning = s.fire.cells.filter((c) => c.state === BURNING);
-  const stepN = Math.max(1, Math.floor(burning.length / 34));
+  const stepN = Math.max(1, Math.floor(burning.length / 24));
   for (let i = 0; i < burning.length; i += stepN) {
     const c = burning[i];
-    for (let k = 0; k < 4; k++) {
-      const rise = ((s.time * 9 + k * 26 + hash2(c.gx, c.gz) * 30) % 104);
-      const p = project(c.x + rise * WIND.dx * 0.55, c.y + 22 + rise, c.z + rise * WIND.dz * 0.55);
+    for (let k = 0; k < 5; k++) {
+      const rise = ((s.time * 8 + k * 19 + hash2(c.gx, c.gz) * 26) % 92);
+      const p = project(c.x + rise * WIND.dx * 0.85, c.y + 20 + rise, c.z + rise * WIND.dz * 0.85);
       if (!p || p.depth > 1100) continue;
-      const r = clamp((10 + rise * 0.24) * p.scale, 3, 46);
-      ctx.fillStyle = "rgba(226,218,216," + (0.2 - k * 0.032) + ")";
-      ctx.beginPath(); ctx.ellipse(p.x, p.y, r, r * 0.62, 0, 0, Math.PI * 2); ctx.fill();
+      const r = clamp((8 + rise * 0.2) * p.scale, 3, 38);
+      const alpha = 0.17 * (1 - rise / 92) * (1 - k * 0.1);
+      if (alpha <= 0.01) continue;
+      const g = ctx.createRadialGradient(p.x, p.y, r * 0.08, p.x, p.y, r);
+      g.addColorStop(0, "rgba(230,220,214," + alpha + ")");
+      g.addColorStop(0.6, "rgba(214,198,192," + alpha * 0.55 + ")");
+      g.addColorStop(1, "rgba(206,190,186,0)");
+      ctx.save(); ctx.translate(p.x, p.y); ctx.scale(1, 0.6); ctx.translate(-p.x, -p.y);
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
     }
   }
 }
@@ -342,6 +396,23 @@ function drawRing(ctx, s, project) {
     ctx.strokeStyle = g; ctx.lineWidth = 7;
     ctx.beginPath(); ctx.moveTo(base.x, base.y); ctx.lineTo(top.x, top.y); ctx.stroke();
   }
+}
+
+// Sortie 2's defended line, drawn on the ground: an amber dashed line
+// along the east bank. Fire west of it is the job; fire past it is lost.
+function drawRiverLine(ctx, s, project) {
+  if (s.mission.objective !== "river") return;
+  ctx.strokeStyle = "rgba(255,176,46,0.9)"; ctx.lineWidth = 4;
+  ctx.setLineDash([16, 11]);
+  ctx.beginPath();
+  let started = false;
+  for (let z = -460; z <= 560; z += 34) {
+    const x = riverCenterX(z) + 30;
+    const p = project(x, Math.max(landHeight(x, z), 0) + 2.5, z);
+    if (!p) { started = false; continue; }
+    if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+  }
+  ctx.stroke(); ctx.setLineDash([]);
 }
 
 function drawParticles(ctx, s, project) {
@@ -486,6 +557,22 @@ function minimap(ctx, s, x, y, w, h) {
   ctx.fillStyle = "#146a78"; ctx.fillRect(x, y, w, h);                 // bay all round
   ctx.fillStyle = "#2e6b34"; ctx.beginPath();
   ctx.ellipse(x + w * 0.58, y + h / 2, w * 0.4, h * 0.44, 0, 0, Math.PI * 2); ctx.fill();
+  // The river, and on sortie 2 the amber east-bank line that must hold.
+  ctx.strokeStyle = "#3fd4c8"; ctx.lineWidth = 2.4; ctx.beginPath();
+  for (let z = -560; z <= 560; z += 56) {
+    const px = mx(riverCenterX(z)), py = mz(z);
+    if (z === -560) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+  if (s.mission.objective === "river") {
+    ctx.strokeStyle = "#ffb02e"; ctx.lineWidth = 1.8; ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    for (let z = -460; z <= 560; z += 56) {
+      const px = mx(riverCenterX(z) + 30), py = mz(z);
+      if (z === -460) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
   for (const c of s.fire.cells) {
     if (c.state === BURNING) { ctx.fillStyle = "#ff6a1a"; ctx.fillRect(mx(c.x) - 2.5, mz(c.z) - 2.5, 5, 5); }
     else if (c.state === BURNT) { ctx.fillStyle = "#241a16"; ctx.fillRect(mx(c.x) - 2.5, mz(c.z) - 2.5, 5, 5); }
@@ -578,7 +665,7 @@ function menuOverlay(ctx, s) {
   ctx.fillText("Scoop the bay. Drop on the ring. Hold the line.", VIEW_W / 2, 176);
   ctx.font = "bold 16px monospace";
   const lines = ["1  VILLAGE SHIELD — hold the line before the houses",
-                 "2  RIVER LINE — two fronts, one river to scoop",
+                 "2  RIVER LINE — fire must not cross the river",
                  "3  RUNWAY WATCH — keep the dirt strip open"];
   lines.forEach((line, i) => {
     ctx.fillStyle = i === s.missionIndex ? "#ffd23e" : "#9fd8ff";
@@ -612,6 +699,7 @@ export function render(ctx, s) {
   drawTerrain(ctx, s, project);
   drawRunwayAndVillage(ctx, s, project);
   drawForestAndFire(ctx, s, project);
+  drawRiverLine(ctx, s, project);
   drawRing(ctx, s, project);
   drawParticles(ctx, s, project);
   drawPlaneShadow(ctx, s, project);

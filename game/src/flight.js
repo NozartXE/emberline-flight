@@ -1,6 +1,6 @@
 // Flight model + sortie state: scoop heavy, drop light, heat and fuel bite.
 import { MISSIONS, RUNWAY, VILLAGE, WIND, objectivePoint } from "./config.js";
-import { BURNT, applyDrop, buildFireGrid, fireCounts, ringTarget, runwayFire, spreadFire, threatSeconds, villageBurning } from "./fire.js";
+import { BURNT, applyDrop, buildFireGrid, fireCounts, ringTarget, riverCrossing, runwayFire, spreadFire, threatSeconds, villageBurning } from "./fire.js";
 import { isWater, landHeight } from "./terrain.js";
 import { clamp, makeRng } from "./random.js";
 
@@ -16,6 +16,8 @@ export function newSortie(missionIndex = 0, seed = 7) {
     result: null,
     message: mission.objective === "runway"
       ? "Scoop the bay — keep the strip open"
+      : mission.objective === "river"
+      ? "Scoop the river — hold the east bank"
       : "Scoop the bay, then drop on the orange ring",
   };
 }
@@ -134,7 +136,12 @@ export function stepSortie(s, input, dt) {
   }
 
   const counts = fireCounts(s.fire);
-  if (s.mission.objective === "runway") {
+  if (s.mission.objective === "river") {
+    // Sortie 2 is lost across the water: embers established on the east
+    // bank mean the fire owns the island side, village or no village.
+    const cross = riverCrossing(s.fire);
+    if (cross.burning >= 4 || cross.burnt >= 3) return endSortie(s, false, "RIVER CROSSED");
+  } else if (s.mission.objective === "runway") {
     // Sortie 3 is lost at the strip, not the village: fire in the safety
     // box closes the only refuel point and the way home.
     const strip = runwayFire(s.fire);
@@ -145,7 +152,8 @@ export function stepSortie(s, input, dt) {
     if (villageBurnt >= 3 || villageBurning(s.fire) >= 4) return endSortie(s, false, "VILLAGE LOST");
   }
   if (counts.burning === 0 && s.drops > 0 && counts.savedPct >= 55)
-    return endSortie(s, true, s.mission.objective === "runway" ? "STRIP SAVED" : "FIRE CONTAINED");
+    return endSortie(s, true, s.mission.objective === "runway" ? "STRIP SAVED"
+      : s.mission.objective === "river" ? "RIVER HELD" : "FIRE CONTAINED");
   if (counts.burning === 0 && s.time > 20) return endSortie(s, false, "FOREST LOST");
   if (s.hull <= 0) return endSortie(s, false, "AIRFRAME GONE");
   if (!overWater && p.y <= ground + 2.5 && p.speed > 46) return endSortie(s, false, "CRASHED ON THE RIDGE");

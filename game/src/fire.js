@@ -1,8 +1,9 @@
 // Fire as a forest grid: green -> burning -> burnt, wet cells resist spread.
 // The drop ring sits on the burning cell nearest this sortie's objective:
-// the village on sorties 1-2, the dirt strip on sortie 3 (RUNWAY WATCH).
+// the village (sortie 1), the river's east bank (sortie 2 — the cell
+// closest to crossing), or the dirt strip (sortie 3, RUNWAY WATCH).
 import { CELL, RUNWAY, VILLAGE, WIND, objectivePoint } from "./config.js";
-import { isForest, landHeight } from "./terrain.js";
+import { isForest, landHeight, riverCenterX } from "./terrain.js";
 import { clamp } from "./random.js";
 
 export const GREEN = 0, BURNING = 1, BURNT = 2, WET = 3;
@@ -15,12 +16,16 @@ export function buildFireGrid(mission, rng) {
     cells.push({ gx, gz, x, z, y: landHeight(x, z), state: GREEN, heat: 0, wetFor: 0 });
   }
   const byKey = new Map(cells.map((c) => [c.gx + "," + c.gz, c]));
-  // Ignition: village sorties get a diagonal line upwind of the houses;
-  // RUNWAY WATCH gets a broad front south of the strip, marching north
-  // on the wind straight at the threshold.
+  // Ignition: sortie 1 gets a diagonal line upwind of the houses;
+  // RIVER LINE gets a front along the west bank, parallel to the water,
+  // with the wind at its back; RUNWAY WATCH gets a broad front south of
+  // the strip, marching north on the wind straight at the threshold.
   for (const c of cells) {
     const lit = mission.objective === "runway"
       ? Math.abs(c.z - mission.fireZ) < 46 && Math.abs(c.x - mission.fireX) < 155
+      : mission.objective === "river"
+      ? Math.abs(c.x - mission.fireX) < 55 && Math.abs(c.z - mission.fireZ) < 118 &&
+        c.x < riverCenterX(c.z)
       : Math.abs((c.z - mission.fireZ) - (c.x - mission.fireX) * 0.55) < 62 &&
         Math.abs(c.x - mission.fireX) < 120;
     if (lit && rng() > 0.22) {
@@ -40,11 +45,17 @@ export function fireCounts(fire) {
   return { burning, burnt, saved, savedPct: Math.round((saved / fire.totalForest) * 100) };
 }
 
+// Signed distance to the defended east-bank line: positive while the cell
+// is still west of it, negative once fire is across the river.
+export function riverGap(c) { return riverCenterX(c.z) + 30 - c.x; }
+
 export function ringTarget(fire, mission) {
   const obj = objectivePoint(mission || { objective: "village" });
   let best = null, bestScore = Infinity;
   for (const c of fire.cells) if (c.state === BURNING) {
-    const d = Math.hypot(c.x - obj.x, c.z - obj.z);
+    // River: the cell closest to crossing (or already across) is the ring.
+    const d = mission && mission.objective === "river"
+      ? riverGap(c) : Math.hypot(c.x - obj.x, c.z - obj.z);
     if (d < bestScore) { bestScore = d; best = c; }
   }
   return best ? { x: best.x, z: best.z, y: best.y } : null;
@@ -52,6 +63,14 @@ export function ringTarget(fire, mission) {
 
 export function threatSeconds(fire, mission) {
   const obj = objectivePoint(mission || { objective: "village" });
+  if (mission && mission.objective === "river") {
+    const cross = riverCrossing(fire);
+    if (cross.burning > 0) return Math.max(0, (4 - cross.burning) * 8);
+    let gap = Infinity;
+    for (const c of fire.cells)
+      if (c.state === BURNING) gap = Math.min(gap, riverGap(c));
+    return isFinite(gap) ? Math.round(Math.max(0, gap) / obj.rate) : Infinity;
+  }
   const ring = ringTarget(fire, mission);
   if (!ring) return Infinity;
   const d = Math.max(0, Math.hypot(ring.x - obj.x, ring.z - obj.z) - obj.buffer);
@@ -77,6 +96,35 @@ export function spreadFire(fire, mission, rng, dt) {
     }
   }
   for (const n of ignite) { n.state = BURNING; n.heat = 0.25; }
+  // RIVER LINE: the water stops the ground fire, not the wind. A
+  // well-established fire (heat gate) on the west bank casts embers
+  // across; a dry east-bank cell in range can catch. Wetting the far
+  // bank first is real defence — wet cells never take an ember.
+  // Calibrated by idle sims (12 seeds): median loss 78 s, min 39 s.
+  if (mission.objective === "river") {
+    for (const c of fire.cells) {
+      if (c.state !== BURNING || c.heat < 1.85 || riverGap(c) > 98 || riverGap(c) < 0) continue;
+      if (rng() >= 0.09) continue;
+      let best = null, bestD = 170;
+      for (const n of fire.cells) {
+        if (n.state !== GREEN || riverGap(n) >= 0) continue;
+        const d = Math.hypot(n.x - c.x, n.z - c.z);
+        if (d < bestD) { bestD = d; best = n; }
+      }
+      if (best) { best.state = BURNING; best.heat = 0.25; }
+    }
+  }
+}
+
+// Sortie 2's loss condition: fire established on the east bank.
+export function riverCrossing(fire) {
+  let burning = 0, burnt = 0;
+  for (const c of fire.cells) {
+    if (riverGap(c) >= 0) continue;
+    if (c.state === BURNING) burning++;
+    else if (c.state === BURNT) burnt++;
+  }
+  return { burning, burnt };
 }
 
 export function villageBurning(fire) {

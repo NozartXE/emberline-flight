@@ -1,7 +1,8 @@
 // Deterministic staging for the four dossier screenshots (?shot=name&seed=7).
 // Every staged state is reachable in play: scoop, drop, stakes, result.
-// Stakes stages sortie 3 (RUNWAY WATCH) so the different objective is
-// visible in the dossier, not just named in the outline.
+// Drop stages sortie 2 (RIVER LINE) and stakes sortie 3 (RUNWAY WATCH),
+// so all three different objectives are visible in the dossier, not just
+// named in the outline.
 import { BURNING, BURNT, WET, ringTarget } from "./fire.js";
 import { newSortie, threatClock } from "./flight.js";
 import { hash2 } from "./random.js";
@@ -11,7 +12,7 @@ function aimAt(s, tx, tz) {
 }
 
 export function stagedShot(name, seed = 7) {
-  const s = newSortie(name === "stakes" ? 2 : 0, seed);
+  const s = newSortie(name === "stakes" ? 2 : name === "drop" ? 1 : 0, seed);
   s.phase = "play";
   s.time = 42;
   if (name === "scoop") {
@@ -22,10 +23,17 @@ export function stagedShot(name, seed = 7) {
     s.tank = 70; s.fuel = 88; s.hull = 100; s.scooping = true;
     s.message = "SCOOP — TANK 70%";
   } else if (name === "drop") {
-    // Banked over the line: a grain sheet of retardant falling into the ring.
+    // Sortie 2, banked over the west-bank front: retardant falling into
+    // the ring on the cell nearest the river, the amber east-bank line
+    // and green far bank beyond it. Burnt ground behind the front.
     const ring = ringTarget(s.fire, s.mission);
-    s.plane = { x: ring.x - 150, z: ring.z - 150, y: 58, heading: 0, pitch: -0.06, bank: 0.42, speed: 88, throttle: 0.6 };
-    aimAt(s, ring.x + 40, ring.z + 40);
+    for (const c of s.fire.cells)
+      if (c.state === BURNING && c.z < ring.z - 62) c.state = BURNT;
+    // South-west of the front looking north-east: burning west bank and
+    // ring ahead-left, amber east-bank line crossing the foreground,
+    // green east bank beyond.
+    s.plane = { x: ring.x - 152, z: ring.z - 218, y: 82, heading: 0, pitch: -0.06, bank: 0.42, speed: 88, throttle: 0.6 };
+    aimAt(s, ring.x + 178, ring.z + 62);
     s.tank = 6; s.fuel = 74; s.hull = 92; s.drops = 3; s.bestAccuracy = 84;
     // 340 discrete grains along the fall arc, spreading as they drop; the
     // lowest grains already stain the ground inside the ring.
@@ -49,7 +57,8 @@ export function stagedShot(name, seed = 7) {
       if (c.state === BURNING && Math.hypot(c.x - ring.x, c.z - ring.z) < 74 && c.x < ring.x) {
         c.state = WET; c.wetFor = 24;
       }
-    s.banner = "DROP AWAY — WIND 12 KT →"; s.bannerFor = 2;
+    s.banner = "RIVER LINE — HOLD THE EAST BANK"; s.bannerFor = 2;
+    s.message = "Drop on the ring — embers cross on the wind";
   } else if (name === "stakes") {
     // Sortie 3, high panorama: fire marching north-east on the dirt strip,
     // ring on the cell nearest the runway, village safe far behind it.
